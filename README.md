@@ -40,6 +40,9 @@ separate caption guidance for Character, Style, and Concept LoRAs.
   image profiles and are rejected in video mode rather than silently producing
   unsuitable sidecars.
 - Originals are never modified.
+- A full-screen **Fixed-Duration Clip Harvester** lets you review a long source
+  video as exact-duration thumbnails, keep or reject ranges, preview selected clips,
+  save the review state, and export timestamped H.264 clips for video datasets.
 - Optional Flux 2 Klein 9B cleanup removes watermarks, logos, signatures, URLs,
   timestamps, overlay text, and similar artifacts before captioning.
 - Cleanup verification always checks excessive visual changes. Residual watermark
@@ -142,6 +145,18 @@ reintroduce heterogeneous AI Toolkit buckets. After preprocessing, configure AI
 Toolkit with one training resolution family and disable automatic frame-count
 selection if you want to preserve the normalized temporal bucket.
 
+### Fixed-duration clip harvesting
+
+Add **dataset/video → Fixed-Duration Clip Harvester** and click **Open Clip
+Harvester**. Choose a local movie, set the clip duration, and load it to review a
+paginated thumbnail grid. Keep or reject individual clips (including shift-click
+ranges and click-drag painting), preview exact clips, and export the kept selection.
+
+Selections persist under ComfyUI's user directory. Exports are timestamp-accurate
+H.264 MP4 files and include `clip_harvester_source.json`, which lets the dataset
+builder associate clips with their original movie. FFmpeg and FFprobe must be on
+`PATH`. The original video is never modified.
+
 Confirmed bad cleanup results are excluded so the remaining eligible set can still
 become training-ready. Provider, detector, or system failures are blocking errors;
 they are not treated as proof that an image is bad.
@@ -172,6 +187,7 @@ recurring-caption guidance.
 - LoRA Dataset Image Analyzer
 - LoRA Dataset Smart Crop
 - LoRA Dataset Video Prep (FFmpeg)
+- Fixed-Duration Clip Harvester
 - LoRA Dataset Builder
 - LoRA Dataset Run Summary
 - LoRA Dataset App Report
