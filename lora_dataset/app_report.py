@@ -49,7 +49,7 @@ def render_dataset_summary(summary, output_path):
     rendered_lines = []
     source_lines = str(summary or "No dataset report was produced.").splitlines()
     for source_line in source_lines:
-        font = body_bold if source_line in {"TRAINING READY", "ATTENTION REQUIRED", "NOT READY", "DATASET REPORT"} else body_font
+        font = body_bold if source_line in {"TRAINING READY", "MEDIA READY", "ATTENTION REQUIRED", "NOT READY", "DATASET REPORT"} else body_font
         for wrapped in _wrap_line(measure_draw, source_line, font, REPORT_WIDTH - 128):
             rendered_lines.append((wrapped, font, source_line))
     if len(rendered_lines) > REPORT_MAX_LINES:
@@ -68,7 +68,7 @@ def render_dataset_summary(summary, output_path):
 
     y = 188
     for text, font, source in rendered_lines:
-        if source == "TRAINING READY":
+        if source in {"TRAINING READY", "MEDIA READY"}:
             color = "#4ade80"
         elif source in {"ATTENTION REQUIRED", "NOT READY"}:
             color = "#fb7185"

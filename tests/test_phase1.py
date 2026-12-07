@@ -99,6 +99,44 @@ def test_engine_stops_and_resumes_without_duplicate_outputs(tmp_path):
     assert third["complete"] == 3
 
 
+def test_captioning_can_be_disabled_and_reenabled_without_stale_sidecars(tmp_path):
+    source = tmp_path / "source"
+    destination = tmp_path / "project"
+    make_image(source / "portrait.jpg", size=(640, 640))
+
+    enabled = DatasetEngine(source, destination, profile()).run("resume")
+    media = destination / "dataset" / "portrait.png"
+    sidecar = destination / "dataset" / "portrait.txt"
+    assert enabled["complete"] == 1
+    assert media.is_file() and sidecar.is_file()
+
+    disabled = DatasetEngine(
+        source,
+        destination,
+        profile(),
+        captioning_enabled=False,
+    ).run("resume")
+    assert disabled["captioning_enabled"] is False
+    assert disabled["processed_this_run"] == 0
+    assert disabled["removed_caption_sidecars"] == 1
+    assert disabled["audit_valid"] is True
+    assert media.is_file() and not sidecar.exists()
+    assert disabled["dataset_report"]["captions"]["enabled"] is False
+    assert disabled["dataset_report"]["captions"]["count"] == 0
+    assert "caption_missing" not in disabled["dataset_report"]["quality"]["warning_counts"]
+    record = DatasetEngine(
+        source,
+        destination,
+        profile(),
+        captioning_enabled=False,
+    ).manifest.records()[0]
+    assert record["caption_status"] == "disabled"
+
+    reenabled = DatasetEngine(source, destination, profile()).run("resume")
+    assert reenabled["processed_this_run"] == 1
+    assert sidecar.is_file()
+
+
 def test_interrupted_processing_item_is_reclaimed_on_resume(tmp_path):
     source = tmp_path / "source"
     destination = tmp_path / "project"

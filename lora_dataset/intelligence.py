@@ -257,7 +257,7 @@ def _training_handoff(profile, quality_items, records):
     }
 
 
-def _item_quality(record, profile, duplicate_caption_images):
+def _item_quality(record, profile, duplicate_caption_images, captioning_enabled=True):
     settings = profile.get("settings", {})
     image_path = Path(record["output_image_path"])
     caption_path = Path(record["caption_path"])
@@ -320,8 +320,8 @@ def _item_quality(record, profile, duplicate_caption_images):
         warnings.append("low_edge_detail")
         score -= 10
 
-    caption_words = 0
-    if caption_path.is_file():
+    caption_words = None
+    if captioning_enabled and caption_path.is_file():
         caption = caption_path.read_text(encoding="utf-8-sig").strip()
         caption_words = len(caption.split())
         if _image_reference(record)["image"] in duplicate_caption_images:
@@ -331,7 +331,7 @@ def _item_quality(record, profile, duplicate_caption_images):
         if caption_words > maximum_words:
             warnings.append("caption_over_profile_limit")
             score -= 15
-    else:
+    elif captioning_enabled:
         warnings.append("caption_missing")
         score -= 40
 
@@ -360,7 +360,7 @@ def _item_quality(record, profile, duplicate_caption_images):
     }
 
 
-def build_dataset_report(records, profile, training_ready):
+def build_dataset_report(records, profile, training_ready, captioning_enabled=True):
     active_records = [record for record in records if record.get("active", 1)]
     eligible_records = [record for record in active_records if record.get("status") == "complete"]
     excluded_records = [record for record in active_records if record.get("status") == "excluded"]
@@ -376,7 +376,12 @@ def build_dataset_report(records, profile, training_ready):
         eligible_records, maximum_distance=maximum_distance
     )
     quality_items = [
-        _item_quality(record, profile, duplicate_caption_images)
+        _item_quality(
+            record,
+            profile,
+            duplicate_caption_images,
+            captioning_enabled=captioning_enabled,
+        )
         for record in eligible_records
     ]
     training_handoff = _training_handoff(profile, quality_items, eligible_records)
@@ -386,15 +391,19 @@ def build_dataset_report(records, profile, training_ready):
     caption_recurrence = _recurring_caption_descriptors(
         eligible_records,
         trigger=profile.get("trigger", ""),
-    ) if is_krea_character else {
-        "caption_count": len(eligible_records),
+    ) if captioning_enabled and is_krea_character else {
+        "caption_count": len(eligible_records) if captioning_enabled else 0,
         "minimum_fraction": 0.60,
         "minimum_count": 0,
         "recurring_descriptors": [],
         "trigger_bleed_review_recommended": False,
     }
     guidance_warnings = []
-    if is_krea_character and not str(profile.get("trigger") or "").strip():
+    if (
+        captioning_enabled
+        and is_krea_character
+        and not str(profile.get("trigger") or "").strip()
+    ):
         guidance_warnings.append({
             "code": "krea_character_trigger_missing",
             "message": "Krea character training has no trigger; a trigger is recommended to carry stable identity.",
@@ -411,7 +420,7 @@ def build_dataset_report(records, profile, training_ready):
                 "the trainer may need to upscale them for 1024 buckets."
             ),
         })
-    if caption_recurrence["trigger_bleed_review_recommended"]:
+    if captioning_enabled and caption_recurrence["trigger_bleed_review_recommended"]:
         guidance_warnings.append({
             "code": "krea_character_recurring_descriptors",
             "message": (
@@ -419,7 +428,11 @@ def build_dataset_report(records, profile, training_ready):
                 "review the recurring-descriptor list for invariant identity traits."
             ),
         })
-    if is_krea_character and training_handoff["outdated_caption_profile_count"] > 0:
+    if (
+        captioning_enabled
+        and is_krea_character
+        and training_handoff["outdated_caption_profile_count"] > 0
+    ):
         guidance_warnings.append({
             "code": "krea_caption_recipe_revision_mixed",
             "message": (
@@ -438,7 +451,11 @@ def build_dataset_report(records, profile, training_ready):
         f"{item['dimensions'][0]}x{item['dimensions'][1]}"
         for item in quality_items if item["dimensions"]
     )
-    caption_word_counts = [item["caption_words"] for item in quality_items]
+    caption_word_counts = [
+        item["caption_words"]
+        for item in quality_items
+        if item["caption_words"] is not None
+    ]
     exact_duplicate_exclusions = [
         {
             **_image_reference(record),
@@ -480,6 +497,7 @@ def build_dataset_report(records, profile, training_ready):
     return {
         "schema_version": INTELLIGENCE_SCHEMA_VERSION,
         "generated_at": _utc_now(),
+        "captioning_enabled": bool(captioning_enabled),
         "assessment": assessment,
         "training_ready": bool(training_ready),
         "counts": {
@@ -507,6 +525,7 @@ def build_dataset_report(records, profile, training_ready):
             "warning_items": warning_items,
         },
         "captions": {
+            "enabled": bool(captioning_enabled),
             "count": len(caption_word_counts),
             "average_words": round(sum(caption_word_counts) / len(caption_word_counts), 2)
             if caption_word_counts else 0.0,

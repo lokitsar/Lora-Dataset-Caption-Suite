@@ -10,6 +10,7 @@ from lora_dataset.engine import DatasetEngine
 from lora_dataset.nodes import (
     DatasetAppReportNode,
     DatasetCleanupVerifierNode,
+    DatasetRunSummaryNode,
     NODE_CLASS_MAPPINGS,
 )
 from lora_dataset.profile import DatasetProfileRegistry
@@ -77,6 +78,17 @@ def test_app_report_node_returns_comfy_temp_image_descriptor(tmp_path, monkeypat
     assert (tmp_path / descriptor["filename"]).is_file()
 
 
+def test_summary_reports_media_ready_when_captioning_is_disabled():
+    payload = status_payload()
+    payload["captioning_enabled"] = False
+    payload["dataset_report"]["captions"] = {"enabled": False, "count": 0}
+    result = DatasetRunSummaryNode().summarize(json.dumps(payload))
+    summary = result["result"][0]
+    assert summary.startswith("MEDIA READY")
+    assert "Captioning: disabled (media-only output; no TXT sidecars)" in summary
+    assert "Captions: disabled" in summary
+
+
 def test_engine_reports_automatic_full_run_progress(tmp_path):
     source = tmp_path / "source"
     destination = tmp_path / "project"
@@ -130,8 +142,10 @@ def test_phase6_app_workflow_is_preconfigured_for_official_app_mode():
     assert (1, "source_directory") in selected_widgets
     assert (1, "media_type") in selected_widgets
     assert (8, "destination_directory") in selected_widgets
+    assert (8, "enable_captioning") in selected_widgets
     assert (8, "run_mode") in selected_widgets
     assert (8, "output_naming_mode") in selected_widgets
+    assert (8, "perform_cleanup") in selected_widgets
     assert (8, "cleanup_override_images") in selected_widgets
     assert (3, "caption_provider_models") in selected_widgets
     assert (5, "confidence") in selected_widgets
@@ -149,13 +163,31 @@ def test_phase6_app_workflow_is_preconfigured_for_official_app_mode():
         node for node in workflow["nodes"] if node["type"] == "LoraDatasetBuilder"
     )
     builder_inputs = builder_node["inputs"]
-    assert builder_inputs[7]["name"] == "caption_provider"
-    assert builder_inputs[8]["name"] == "cleanup_provider"
-    assert builder_inputs[9]["name"] == "cleanup_verifier"
-    assert builder_inputs[10]["name"] == "analysis_provider"
-    assert builder_inputs[11]["name"] == "crop_provider"
-    assert builder_inputs[12]["name"] == "video_prep"
-    assert builder_inputs[13]["name"] == "cleanup_override_images"
+    assert builder_inputs[7]["name"] == "perform_cleanup"
+    assert builder_inputs[8]["name"] == "caption_provider"
+    assert builder_inputs[9]["name"] == "cleanup_provider"
+    assert builder_inputs[10]["name"] == "cleanup_verifier"
+    assert builder_inputs[11]["name"] == "analysis_provider"
+    assert builder_inputs[12]["name"] == "crop_provider"
+    assert builder_inputs[13]["name"] == "video_prep"
+    assert builder_inputs[14]["name"] == "cleanup_override_images"
+    assert builder_inputs[15]["name"] == "enable_captioning"
+    assert builder_node["widgets_values"][-1] is True
+    builder_links = {
+        link[5]: builder_inputs[link[4]]["name"]
+        for link in workflow["links"]
+        if link[3] == builder_node["id"] and link[5].startswith("LORA_")
+    }
+    assert builder_links == {
+        "LORA_DATASET_SOURCE": "source",
+        "LORA_DATASET_PROFILE": "profile",
+        "LORA_CAPTION_PROVIDER": "caption_provider",
+        "LORA_CLEANUP_PROVIDER": "cleanup_provider",
+        "LORA_CLEANUP_VERIFIER": "cleanup_verifier",
+        "LORA_ANALYSIS_PROVIDER": "analysis_provider",
+        "LORA_CROP_PROVIDER": "crop_provider",
+        "LORA_VIDEO_PREP": "video_prep",
+    }
     assert len(workflow["links"]) == workflow["last_link_id"]
 
 

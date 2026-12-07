@@ -226,6 +226,39 @@ def test_video_engine_prepares_captions_validates_and_resumes(tmp_path):
     assert second_provider.calls == []
 
 
+def test_video_engine_can_prepare_media_without_captioning_or_transcription(tmp_path):
+    source = tmp_path / "source"
+    destination = tmp_path / "project"
+    make_video(source / "clip.mp4")
+    provider = FakeVideoCaptionProvider()
+    config = {
+        "duration": 0.5,
+        "fps": 6,
+        "width": 256,
+        "height": 256,
+        "resize_mode": "crop_to_fill",
+        "caption_frames": 4,
+        "transcribe_audio": True,
+    }
+
+    result = DatasetEngine(
+        source,
+        destination,
+        video_profile(),
+        caption_provider=provider,
+        caption_provider_version="must-not-run",
+        media_type="videos",
+        video_config=config,
+        captioning_enabled=False,
+    ).run("resume")
+
+    assert result["captioning_enabled"] is False
+    assert result["audit_valid"] is True
+    assert (destination / "dataset" / "clip.mp4").is_file()
+    assert not (destination / "dataset" / "clip.txt").exists()
+    assert provider.calls == []
+
+
 def test_video_instruction_is_temporal_but_image_instruction_is_unchanged():
     recipe = video_profile()
     video_instruction = build_caption_instruction(recipe, "video")

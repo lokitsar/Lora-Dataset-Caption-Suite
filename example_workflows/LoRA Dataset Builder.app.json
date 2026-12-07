@@ -1,6 +1,6 @@
 {
-  "id": "7d02dbb7-1631-46e9-a734-00e27543b78f",
-  "revision": 0,
+  "id": "28df304b-ff17-4db7-a264-61d40fbc1320",
+  "revision": 1,
   "last_node_id": 11,
   "last_link_id": 10,
   "nodes": [
@@ -15,7 +15,8 @@
       "inputs": [
         {"name": "source_directory", "type": "STRING", "widget": {"name": "source_directory"}, "link": null},
         {"name": "recursive", "type": "BOOLEAN", "widget": {"name": "recursive"}, "link": null},
-        {"name": "media_type", "type": "COMBO", "widget": {"name": "media_type"}, "link": null}
+        {"name": "media_type", "type": "COMBO", "widget": {"name": "media_type"}, "link": null},
+        {"name": "mirror_images", "type": "BOOLEAN", "widget": {"name": "mirror_images"}, "link": null}
       ],
       "outputs": [
         {"name": "source", "type": "LORA_DATASET_SOURCE", "slot_index": 0, "links": [1]},
@@ -23,7 +24,7 @@
       ],
       "title": "1 — Source Media",
       "properties": {"Node name for S&R": "LoraDatasetSource"},
-      "widgets_values": ["", true, "images"]
+      "widgets_values": ["", true, "images", false]
     },
     {
       "id": 2,
@@ -238,13 +239,15 @@
         {"name": "force_rebuild_revision", "type": "INT", "widget": {"name": "force_rebuild_revision"}, "link": null},
         {"name": "output_naming_mode", "type": "COMBO", "widget": {"name": "output_naming_mode"}, "link": null},
         {"name": "lora_name", "type": "STRING", "widget": {"name": "lora_name"}, "link": null},
+        {"name": "perform_cleanup", "type": "BOOLEAN", "widget": {"name": "perform_cleanup"}, "link": null},
         {"name": "caption_provider", "type": "LORA_CAPTION_PROVIDER", "link": 3},
         {"name": "cleanup_provider", "type": "LORA_CLEANUP_PROVIDER", "link": 4},
         {"name": "cleanup_verifier", "type": "LORA_CLEANUP_VERIFIER", "link": 5},
         {"name": "analysis_provider", "type": "LORA_ANALYSIS_PROVIDER", "link": 6},
         {"name": "crop_provider", "type": "LORA_CROP_PROVIDER", "link": 7},
         {"name": "video_prep", "type": "LORA_VIDEO_PREP", "link": 10},
-        {"name": "cleanup_override_images", "type": "STRING", "widget": {"name": "cleanup_override_images"}, "link": null}
+        {"name": "cleanup_override_images", "type": "STRING", "widget": {"name": "cleanup_override_images"}, "link": null},
+        {"name": "enable_captioning", "type": "BOOLEAN", "widget": {"name": "enable_captioning"}, "link": null}
       ],
       "outputs": [
         {"name": "status_json", "type": "STRING", "slot_index": 0, "links": [8, 9]},
@@ -252,7 +255,7 @@
       ],
       "title": "BUILD DATASET",
       "properties": {"Node name for S&R": "LoraDatasetBuilder"},
-      "widgets_values": ["", "resume", 0, "preserve_source_names", "", ""]
+      "widgets_values": ["", "resume", 0, "preserve_source_names", "", true, "", true]
     },
     {
       "id": 9,
@@ -290,12 +293,12 @@
   "links": [
     [1, 1, 0, 8, 0, "LORA_DATASET_SOURCE"],
     [2, 2, 0, 8, 1, "LORA_DATASET_PROFILE"],
-    [3, 3, 0, 8, 7, "LORA_CAPTION_PROVIDER"],
-    [4, 4, 0, 8, 8, "LORA_CLEANUP_PROVIDER"],
-    [5, 5, 0, 8, 9, "LORA_CLEANUP_VERIFIER"],
-    [6, 6, 0, 8, 10, "LORA_ANALYSIS_PROVIDER"],
-    [7, 7, 0, 8, 11, "LORA_CROP_PROVIDER"],
-    [10, 11, 0, 8, 12, "LORA_VIDEO_PREP"],
+    [3, 3, 0, 8, 8, "LORA_CAPTION_PROVIDER"],
+    [4, 4, 0, 8, 9, "LORA_CLEANUP_PROVIDER"],
+    [5, 5, 0, 8, 10, "LORA_CLEANUP_VERIFIER"],
+    [6, 6, 0, 8, 11, "LORA_ANALYSIS_PROVIDER"],
+    [7, 7, 0, 8, 12, "LORA_CROP_PROVIDER"],
+    [10, 11, 0, 8, 13, "LORA_VIDEO_PREP"],
     [8, 8, 0, 9, 0, "STRING"],
     [9, 8, 0, 10, 0, "STRING"]
   ],
@@ -313,8 +316,10 @@
       "inputs": [
         [1, "source_directory", {"description": "Folder containing the original images or videos."}],
         [1, "recursive", {"description": "Include supported media in subfolders."}],
-        [1, "media_type", {"description": "Build PNG/TXT image pairs or prepared MP4/TXT video pairs."}],
+        [1, "media_type", {"description": "Build prepared PNG images or MP4 videos, with optional TXT captions."}],
+        [1, "mirror_images", {"description": "Images only. Also create a horizontally flipped copy of every image (named *_flip) before cleanup, cropping and captioning, so each flip is captioned for what it shows. Stops a LoRA favoring one facing direction with any trainer."}],
         [8, "destination_directory", {"description": "Project output folder containing dataset, manifest, review, and reports."}],
+        [8, "enable_captioning", {"description": "Create TXT sidecar captions. Turn off for media-only image or video preparation; caption APIs and Whisper transcription are skipped."}],
         [2, "training_model", {"description": "Training target recipe. Use MiniMax H3 with video media; Krea 2 or Anima with images."}],
         [2, "dataset_type", {"description": "Character, Style, or Concept."}],
         [2, "trigger", {"description": "LoRA trigger token or phrase."}],
@@ -323,6 +328,7 @@
         [8, "force_rebuild_revision", {"description": "Use a new positive revision only for an intentional force rebuild."}],
         [8, "output_naming_mode", {"description": "Keep source basenames or use stable clean LoRA numbering."}],
         [8, "lora_name", {"description": "Required for numbered naming, for example taarna."}],
+        [8, "perform_cleanup", {"description": "Run Klein watermark and overlay cleanup plus verification. Turn off for images you have already confirmed are clean."}],
         [8, "cleanup_override_images", {"height": 90, "description": "One approved source or final dataset filename per line. Use this only for legitimate scene or clothing text; image-fidelity failures cannot be overridden."}],
         [3, "backend", {"description": "Caption API provider."}],
         [3, "api_url", {"description": "Leave blank for the provider default."}],

@@ -137,7 +137,13 @@ class DatasetSourceNode:
                 "source_directory": ("STRING", {"default": "", "multiline": False}),
                 "recursive": ("BOOLEAN", {"default": True}),
                 "media_type": (["images", "videos"],),
-            }
+            },
+            "optional": {
+                "mirror_images": ("BOOLEAN", {
+                    "default": False,
+                    "tooltip": "Images only. Add a horizontally flipped copy of every image (named *_flip) before cleanup, cropping and captioning, so each flip gets its own caption. Stops a LoRA locking onto one facing direction; works with any trainer.",
+                }),
+            },
         }
 
     RETURN_TYPES = ("LORA_DATASET_SOURCE", "STRING")
@@ -145,20 +151,24 @@ class DatasetSourceNode:
     FUNCTION = "discover"
     CATEGORY = "LoRA Dataset Caption Suite"
 
-    def discover(self, source_directory, recursive, media_type="images"):
+    def discover(self, source_directory, recursive, media_type="images", mirror_images=False):
         media_type = "videos" if media_type == "videos" else "images"
+        mirror = bool(mirror_images) and media_type == "images"
         source = DatasetSource(
             source_directory,
             recursive=recursive,
             extensions=VIDEO_EXTENSIONS if media_type == "videos" else None,
+            mirror=mirror,
         )
         count = len(source.discover())
         config = {
             "source_directory": str(source.root),
             "recursive": bool(recursive),
             "media_type": media_type,
+            "mirror_images": mirror,
         }
-        return (config, f"Discovered {count} supported {media_type} in {source.root}")
+        note = f" ({count // 2} originals plus {count // 2} flipped copies)" if mirror else ""
+        return (config, f"Discovered {count} supported {media_type} in {source.root}{note}")
 
 
 class DatasetCaptionProviderNode:
@@ -565,6 +575,13 @@ class DatasetBuilderNode:
                         "tooltip": "Required only for lora_name_numbered output naming.",
                     },
                 ),
+                "perform_cleanup": (
+                    "BOOLEAN",
+                    {
+                        "default": True,
+                        "tooltip": "Run Klein watermark/overlay cleanup and verification. Disable for images you have already confirmed are clean.",
+                    },
+                ),
             },
             "optional": {
                 "caption_provider": ("LORA_CAPTION_PROVIDER",),
@@ -579,6 +596,13 @@ class DatasetBuilderNode:
                         "default": "",
                         "multiline": True,
                         "tooltip": "One explicitly approved source or final PNG filename per line. Overrides residual text/watermark detections only; fidelity failures remain blocked.",
+                    },
+                ),
+                "enable_captioning": (
+                    "BOOLEAN",
+                    {
+                        "default": True,
+                        "tooltip": "Turn off to prepare and validate images or videos without calling the caption provider or creating TXT sidecars.",
                     },
                 ),
             },
@@ -604,7 +628,9 @@ class DatasetBuilderNode:
         force_rebuild_revision=0,
         output_naming_mode="preserve_source_names",
         lora_name="",
+        perform_cleanup=True,
         cleanup_override_images="",
+        enable_captioning=True,
         caption_provider=None,
         cleanup_provider=None,
         cleanup_verifier=None,
@@ -614,13 +640,37 @@ class DatasetBuilderNode:
         max_items=0,
         unique_id=None,
     ):
-        provider = create_caption_provider(caption_provider) if caption_provider else None
-        provider_version = provider_config_version(caption_provider) if caption_provider else "phase1"
-        cleaner = create_cleanup_provider(cleanup_provider) if cleanup_provider else None
-        cleanup_version = cleanup_config_version(cleanup_provider) if cleanup_provider else "none"
-        verifier = create_cleanup_verifier(cleanup_verifier) if cleanup_verifier else None
+        captioning_enabled = bool(enable_captioning)
+        provider = (
+            create_caption_provider(caption_provider)
+            if captioning_enabled and caption_provider
+            else None
+        )
+        provider_version = (
+            provider_config_version(caption_provider)
+            if captioning_enabled and caption_provider
+            else "phase1" if captioning_enabled else "disabled-v1"
+        )
+        cleanup_enabled = bool(perform_cleanup)
+        cleaner = (
+            create_cleanup_provider(cleanup_provider)
+            if cleanup_enabled and cleanup_provider
+            else None
+        )
+        cleanup_version = (
+            cleanup_config_version(cleanup_provider)
+            if cleanup_enabled and cleanup_provider
+            else "none"
+        )
+        verifier = (
+            create_cleanup_verifier(cleanup_verifier)
+            if cleanup_enabled and cleanup_verifier
+            else None
+        )
         verifier_version = (
-            cleanup_verifier_config_version(cleanup_verifier) if cleanup_verifier else "none"
+            cleanup_verifier_config_version(cleanup_verifier)
+            if cleanup_enabled and cleanup_verifier
+            else "none"
         )
         analyzer_config = analysis_provider or {"provider": "basic", "schema_version": 1}
         analyzer = create_analysis_provider(analyzer_config)
@@ -678,10 +728,13 @@ class DatasetBuilderNode:
             output_naming_mode=output_naming_mode,
             lora_name=lora_name,
             cleanup_override_images=cleanup_override_images,
+            cleanup_bypassed=not cleanup_enabled,
             progress_callback=progress_callback,
             interrupt_callback=interrupt_callback,
             media_type=source.get("media_type", "images"),
             video_config=video_prep,
+            captioning_enabled=captioning_enabled,
+            mirror_images=source.get("mirror_images", False),
         )
         try:
             result = engine.run(run_mode, max_items=0)
@@ -741,10 +794,11 @@ class DatasetRunSummaryNode:
         inactive = int(status.get("inactive", 0) or 0)
         ready = bool(status.get("training_ready", False))
         media_type = str(status.get("media_type") or "images")
+        captioning_enabled = bool(status.get("captioning_enabled", True))
         item_label = "videos" if media_type == "videos" else "images"
 
         if ready:
-            verdict = "TRAINING READY"
+            verdict = "TRAINING READY" if captioning_enabled else "MEDIA READY"
         elif failed or any(issue.get("status") == "failed" for issue in issues):
             verdict = "ATTENTION REQUIRED"
         else:
@@ -752,7 +806,12 @@ class DatasetRunSummaryNode:
         lines = [
             verdict,
             f"Media: {item_label}",
-            f"Eligible pairs: {complete}/{eligible} complete",
+            f"Eligible {'pairs' if captioning_enabled else 'media'}: {complete}/{eligible} complete",
+            (
+                "Captioning: enabled"
+                if captioning_enabled
+                else "Captioning: disabled (media-only output; no TXT sidecars)"
+            ),
             (
                 f"This run: {int(status.get('processed_this_run', 0) or 0)} processed, "
                 f"{int(status.get('failed_this_run', 0) or 0)} failed, "
@@ -809,10 +868,14 @@ class DatasetRunSummaryNode:
                     f"{int(quality.get('warning_item_count', 0) or 0)} item(s) with warnings"
                 ),
                 (
-                    "Captions: "
-                    f"{int(captions.get('count', 0) or 0)} total, "
-                    f"{float(captions.get('average_words', 0) or 0):.1f} average words, "
-                    f"range {int(captions.get('minimum_words', 0) or 0)}–{int(captions.get('maximum_words', 0) or 0)}"
+                    "Captions: disabled"
+                    if not captioning_enabled
+                    else (
+                        "Captions: "
+                        f"{int(captions.get('count', 0) or 0)} total, "
+                        f"{float(captions.get('average_words', 0) or 0):.1f} average words, "
+                        f"range {int(captions.get('minimum_words', 0) or 0)}–{int(captions.get('maximum_words', 0) or 0)}"
+                    )
                 ),
                 f"Orientation: {json.dumps(distribution.get('orientation_counts', {}), ensure_ascii=False, sort_keys=True)}",
                 f"Crop outcomes: {json.dumps(distribution.get('crop_status_counts', {}), ensure_ascii=False, sort_keys=True)}",
@@ -977,7 +1040,16 @@ class DatasetValidatorNode:
             "required": {
                 "destination_directory": ("STRING", {"default": "", "multiline": False}),
                 "profile": ("LORA_DATASET_PROFILE",),
-            }
+            },
+            "optional": {
+                "captioning_enabled": (
+                    "BOOLEAN",
+                    {
+                        "default": True,
+                        "tooltip": "Turn off when validating a media-only dataset with no TXT sidecars.",
+                    },
+                ),
+            },
         }
 
     RETURN_TYPES = ("STRING",)
@@ -985,13 +1057,18 @@ class DatasetValidatorNode:
     FUNCTION = "validate"
     CATEGORY = "LoRA Dataset Caption Suite"
 
-    def validate(self, destination_directory, profile):
+    def validate(self, destination_directory, profile, captioning_enabled=True):
         root = Path(destination_directory).expanduser().resolve(strict=False)
         database = root / "manifest" / "dataset.db"
         if not database.is_file():
             raise FileNotFoundError(f"Dataset manifest does not exist: {database}")
         manifest = DatasetManifest(database)
-        report = DatasetValidator().validate_dataset(root / "dataset", manifest.records(), profile)
+        report = DatasetValidator().validate_dataset(
+            root / "dataset",
+            manifest.records(),
+            profile,
+            captioning_enabled=bool(captioning_enabled),
+        )
         return (json.dumps(report, ensure_ascii=False, indent=2),)
 
 

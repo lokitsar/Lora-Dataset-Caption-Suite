@@ -106,6 +106,8 @@ def test_provider_generates_caption_from_normalized_png_with_profile_recipe(tmp_
 def test_builder_node_runs_the_pending_dataset_automatically():
     required = DatasetBuilderNode.INPUT_TYPES()["required"]
     assert "max_items" not in required
+    assert required["perform_cleanup"][0] == "BOOLEAN"
+    assert required["perform_cleanup"][1]["default"] is True
     assert "cleanup_provider" in DatasetBuilderNode.INPUT_TYPES()["optional"]
 
 
@@ -154,6 +156,31 @@ def test_cleanup_runs_before_captioning_and_unlocks_training_ready(tmp_path):
     record = DatasetManifest(result["manifest"]).records()[0]
     assert record["watermark_status"] == "cleaned_universal"
     assert record["cleanup_provider_version"] == "cleanup-v1"
+
+
+def test_user_can_bypass_cleanup_without_blocking_captioning_or_training_ready(tmp_path):
+    source = tmp_path / "source"
+    destination = tmp_path / "project"
+    make_image(source / "known-clean.jpg")
+    captioner = FakeCaptionProvider("a clean visible scene")
+
+    result = DatasetEngine(
+        source,
+        destination,
+        profile(),
+        caption_provider=captioner,
+        caption_provider_version="caption-v1",
+        cleanup_bypassed=True,
+    ).run("resume")
+
+    assert len(captioner.calls) == 1
+    assert result["watermark_audit_complete"]
+    assert result["training_ready"]
+    record = DatasetManifest(result["manifest"]).records()[0]
+    assert record["watermark_status"] == "skipped_by_user"
+    assert record["cleanup_verification_status"] == "skipped_by_user"
+    assert record["cleanup_provider_version"] == "none"
+    assert record["cleanup_verifier_version"] == "none"
 
 
 def test_universal_klein_prompt_is_preservation_first():

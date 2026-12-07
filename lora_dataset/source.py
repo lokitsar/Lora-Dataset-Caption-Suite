@@ -26,6 +26,15 @@ def sha256_file(path, chunk_size=1024 * 1024):
     return digest.hexdigest()
 
 
+# A mirrored twin shares its original's file but is a separate dataset item: its relative path carries this marker,
+# its id and content hash are derived from the original's, and the engine flips the pixels before anything else runs.
+MIRROR_MARKER = "#mirror"
+
+
+def is_mirror_relative_path(relative_path):
+    return str(relative_path or "").endswith(MIRROR_MARKER)
+
+
 @dataclass(frozen=True)
 class SourceItem:
     item_id: str
@@ -37,13 +46,15 @@ class SourceItem:
 
 
 class DatasetSource:
-    def __init__(self, source_directory, recursive=True, excluded_directories=None, extensions=None):
+    def __init__(self, source_directory, recursive=True, excluded_directories=None, extensions=None, mirror=False):
         self.root = normalized_path(source_directory)
         if not self.root.is_dir():
             raise NotADirectoryError(f"Source directory does not exist: {self.root}")
         self.recursive = bool(recursive)
         self.excluded_directories = [normalized_path(path) for path in (excluded_directories or [])]
         self.extensions = {suffix.casefold() for suffix in extensions} if extensions else None
+        # Image sources only: every image also yields a horizontally flipped twin, so the captioner describes each flip itself.
+        self.mirror = bool(mirror) and not extensions
 
     def discover(self):
         iterator = self.root.rglob("*") if self.recursive else self.root.glob("*")
@@ -61,12 +72,22 @@ class DatasetSource:
             relative_path = path.relative_to(self.root).as_posix()
             identity = relative_path.casefold().encode("utf-8")
             stat = path.stat()
+            content_hash = sha256_file(path)
             items.append(SourceItem(
                 item_id=hashlib.sha256(identity).hexdigest()[:24],
                 path=path,
                 relative_path=relative_path,
-                content_hash=sha256_file(path),
+                content_hash=content_hash,
                 size=stat.st_size,
                 mtime_ns=stat.st_mtime_ns,
             ))
+            if self.mirror:
+                items.append(SourceItem(
+                    item_id=hashlib.sha256(identity + MIRROR_MARKER.encode("utf-8")).hexdigest()[:24],
+                    path=path,
+                    relative_path=relative_path + MIRROR_MARKER,
+                    content_hash=hashlib.sha256((content_hash + MIRROR_MARKER).encode("utf-8")).hexdigest(),
+                    size=stat.st_size,
+                    mtime_ns=stat.st_mtime_ns,
+                ))
         return items

@@ -19,7 +19,7 @@ from .intelligence import build_dataset_report
 from .manifest import DatasetManifest
 from .path_utils import ensure_directory, normalized_path
 from .sidecar import DatasetSidecarWriter
-from .source import DatasetSource
+from .source import DatasetSource, is_mirror_relative_path
 from .transcription import (
     WhisperTranscriber,
     discover_original_video,
@@ -86,10 +86,13 @@ class DatasetEngine:
         output_naming_mode="preserve_source_names",
         lora_name="",
         cleanup_override_images="",
+        cleanup_bypassed=False,
         progress_callback=None,
         interrupt_callback=None,
         media_type="images",
         video_config=None,
+        captioning_enabled=True,
+        mirror_images=False,
     ):
         self.source_directory = normalized_path(source_directory)
         self.destination_directory = normalized_path(destination_directory)
@@ -100,10 +103,15 @@ class DatasetEngine:
         self.media_type = "videos" if str(media_type).casefold() in {"video", "videos"} else "images"
         self.video_config = normalize_video_config(video_config) if self.media_type == "videos" else None
         self.video_config_version = video_config_version(self.video_config) if self.video_config else "none"
-        self.caption_provider = caption_provider
+        self.captioning_enabled = bool(captioning_enabled)
+        self.mirror_images = bool(mirror_images) and self.media_type == "images"
+        self.caption_provider = caption_provider if self.captioning_enabled else None
+        effective_caption_version = (
+            str(caption_provider_version) if self.captioning_enabled else "disabled-v1"
+        )
         self.caption_provider_version = (
-            f"{caption_provider_version}+video-{self.video_config_version}"
-            if self.video_config else caption_provider_version
+            f"{effective_caption_version}+video-{self.video_config_version}"
+            if self.video_config else effective_caption_version
         )
         self.cleanup_provider = cleanup_provider
         self.cleanup_provider_version = cleanup_provider_version
@@ -125,6 +133,7 @@ class DatasetEngine:
         self.output_naming_mode = output_naming_mode
         self.lora_name = _safe_lora_name(lora_name) if output_naming_mode == "lora_name_numbered" else ""
         self.cleanup_override_images = _cleanup_override_keys(cleanup_override_images)
+        self.cleanup_bypassed = bool(cleanup_bypassed)
         self.progress_callback = progress_callback
         self.interrupt_callback = interrupt_callback
         self.dataset_directory = ensure_directory(self.destination_directory / "dataset")
@@ -139,12 +148,17 @@ class DatasetEngine:
             recursive=recursive,
             excluded_directories=[self.destination_directory],
             extensions=VIDEO_EXTENSIONS if self.media_type == "videos" else None,
+            mirror=self.mirror_images,
         )
         self.sidecars = DatasetSidecarWriter()
         self.validator = DatasetValidator()
         self.transcriber = None
         self.original_video_path = None
-        if self.video_config and self.video_config["transcribe_audio"]:
+        if (
+            self.captioning_enabled
+            and self.video_config
+            and self.video_config["transcribe_audio"]
+        ):
             self.transcriber = WhisperTranscriber(
                 self.transcripts_directory,
                 model_name=self.video_config["whisper_model"],
@@ -202,6 +216,25 @@ class DatasetEngine:
         self.quarantined_inactive = self._quarantine_records(inactive, "inactive")
         return items
 
+    def _remove_caption_sidecar(self, record):
+        caption_path = Path(record["caption_path"]).resolve(strict=False)
+        dataset_root = self.dataset_directory.resolve(strict=False)
+        if caption_path.parent != dataset_root:
+            raise ValueError(f"Caption path is outside the dataset directory: {caption_path}")
+        if not caption_path.is_file():
+            return False
+        caption_path.unlink()
+        return True
+
+    def _remove_disabled_caption_sidecars(self):
+        if self.captioning_enabled:
+            return 0
+        removed = sum(
+            1 for record in self.manifest.records() if self._remove_caption_sidecar(record)
+        )
+        self.manifest.mark_captioning_disabled()
+        return removed
+
     def _assign_output_paths(self, items):
         output_suffix = ".mp4" if self.media_type == "videos" else ".png"
         if self.output_naming_mode == "lora_name_numbered":
@@ -220,7 +253,7 @@ class DatasetEngine:
         for item in items:
             source_name = item.path.name
             source_path = Path(source_name)
-            stem = source_path.stem
+            stem = source_path.stem + ("_flip" if is_mirror_relative_path(item.relative_path) else "")
             output_stem = stem
             if stem.casefold() in used_stems:
                 output_stem = f"{stem}--{item.item_id[:8]}"
@@ -260,18 +293,33 @@ class DatasetEngine:
     def run(self, mode="resume", max_items=0):
         trigger = self.profile.get("trigger", "").strip()
         profile_model = self.profile.get("model")
-        if self.media_type == "videos" and profile_model != "minimax_h3":
+        if (
+            self.captioning_enabled
+            and self.media_type == "videos"
+            and profile_model != "minimax_h3"
+        ):
             raise ValueError(
                 "Video mode uses the MiniMax H3 caption policy. Select MiniMax H3 in LoRA Dataset Profile."
             )
-        if self.media_type == "images" and profile_model == "minimax_h3":
+        if (
+            self.captioning_enabled
+            and self.media_type == "images"
+            and profile_model == "minimax_h3"
+        ):
             raise ValueError("MiniMax H3 is a video dataset profile. Select videos in LoRA Dataset Source.")
-        if self.profile.get("settings", {}).get("trigger_required", False) and not trigger:
+        if (
+            self.captioning_enabled
+            and self.profile.get("settings", {}).get("trigger_required", False)
+            and not trigger
+        ):
             raise ValueError("This dataset profile requires a trigger word")
 
         discovered = self.synchronize()
+        removed_caption_sidecars = self._remove_disabled_caption_sidecars()
         force_rebuild_reset = self.manifest.prepare_run(mode, self.force_rebuild_revision)
-        repaired = self.manifest.reset_missing_outputs()
+        repaired = self.manifest.reset_missing_outputs(
+            require_captions=self.captioning_enabled
+        )
         self.manifest.update_pending_versions(
             self.profile,
             self.caption_provider_version,
@@ -298,7 +346,9 @@ class DatasetEngine:
             last_file = record["source_relative_path"]
             try:
                 caption_status = self._process_record(record)
-                validation = self.validator.validate_record(record, self.profile)
+                validation = self.validator.validate_record(
+                    record, self.profile, captioning_enabled=self.captioning_enabled
+                )
                 if not validation["valid"]:
                     raise ValueError(", ".join(validation["errors"]))
                 self.manifest.mark_complete(record["item_id"], caption_status)
@@ -316,7 +366,10 @@ class DatasetEngine:
         active_records = self.manifest.records()
         all_records = self.manifest.records(active_only=False)
         report = self.validator.validate_dataset(
-            self.dataset_directory, active_records, self.profile
+            self.dataset_directory,
+            active_records,
+            self.profile,
+            captioning_enabled=self.captioning_enabled,
         )
         issues = self._collect_issues(active_records)
         inactive_sources = [
@@ -324,6 +377,7 @@ class DatasetEngine:
         ]
         result = {
             "media_type": self.media_type,
+            "captioning_enabled": self.captioning_enabled,
             "video_config": self.video_config,
             "source_directory": str(self.source_directory),
             "destination_directory": str(self.destination_directory),
@@ -337,6 +391,7 @@ class DatasetEngine:
             "exact_duplicates_excluded_this_run": exact_duplicates_excluded,
             "exact_duplicates_reinstated_this_run": exact_duplicates_reinstated,
             "repaired_missing_outputs": repaired,
+            "removed_caption_sidecars": removed_caption_sidecars,
             "force_rebuild_reset_items": force_rebuild_reset,
             "quarantined_inactive_outputs": self.quarantined_inactive,
             "quarantined_remapped_outputs": self.quarantined_remapped,
@@ -368,7 +423,12 @@ class DatasetEngine:
                 and summary["complete"] == summary["eligible"]
             ),
         }
-        dataset_report = build_dataset_report(all_records, self.profile, result["training_ready"])
+        dataset_report = build_dataset_report(
+            all_records,
+            self.profile,
+            result["training_ready"],
+            captioning_enabled=self.captioning_enabled,
+        )
         dataset_report_path = self._write_dataset_report(dataset_report)
         result["dataset_report"] = dataset_report
         result["dataset_report_path"] = str(dataset_report_path)
@@ -579,6 +639,10 @@ class DatasetEngine:
                 normalized = ImageOps.exif_transpose(image)
                 has_alpha = "A" in normalized.getbands() or "transparency" in image.info
                 normalized = normalized.convert("RGBA" if has_alpha else "RGB")
+                if is_mirror_relative_path(record.get("source_relative_path")):
+                    # The twin is flipped here, before cleanup, cropping, analysis and captioning, so its caption
+                    # describes the image as it now looks (her left stays her left in the words and the pixels).
+                    normalized = ImageOps.mirror(normalized)
                 save_options = {"format": "PNG", "compress_level": 6}
                 if image.info.get("icc_profile"):
                     save_options["icc_profile"] = image.info["icc_profile"]
@@ -591,6 +655,15 @@ class DatasetEngine:
         fidelity_reference = None
         if self.cleanup_verifier is not None:
             fidelity_reference = prepare_fidelity_reference(output_path, megapixels=1.0)
+
+        if self.cleanup_bypassed:
+            self.manifest.mark_watermark_status(record["item_id"], "skipped_by_user")
+            self.manifest.mark_cleanup_verification(
+                record["item_id"],
+                "skipped_by_user",
+                {"reason": "Cleanup disabled by user"},
+                "not_requested",
+            )
 
         if self.cleanup_provider is not None:
             self.manifest.mark_watermark_status(record["item_id"], "cleanup_processing")
@@ -714,6 +787,10 @@ class DatasetEngine:
                 record["item_id"], crop_result.get("status", "crop_complete"), crop_result
             )
 
+        if not self.captioning_enabled:
+            self._remove_caption_sidecar(record)
+            return "disabled"
+
         if self.caption_provider is not None:
             instruction = build_caption_instruction(self.profile)
             caption_context = {
@@ -785,6 +862,10 @@ class DatasetEngine:
             "cropped_ffmpeg" if self.video_config["resize_mode"] == "crop_to_fill" else "prepared_ffmpeg",
             {"provider": "ffmpeg", "settings": self.video_config, "output": metadata},
         )
+
+        if not self.captioning_enabled:
+            self._remove_caption_sidecar(record)
+            return "disabled"
 
         if self.caption_provider is not None:
             instruction = build_caption_instruction(self.profile, media_type="video")

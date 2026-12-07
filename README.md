@@ -1,10 +1,10 @@
 # LoRA Dataset Caption Suite
 
 An automated, resumable image and video LoRA dataset builder for ComfyUI. Image mode
-creates exact PNG/TXT training pairs, removes visible overlays with Flux 2 Klein 9B,
-verifies cleanup fidelity, analyzes and crops images, and generates model-specific
-positive captions. Video mode uses FFmpeg to create consistent MP4/TXT pairs and
-captions temporal content from ordered frames sampled across each clip.
+creates prepared PNG media with optional TXT captions, removes visible overlays with
+Flux 2 Klein 9B, verifies cleanup fidelity, analyzes and crops images, and generates
+model-specific positive captions. Video mode uses FFmpeg to create consistent MP4
+media with optional TXT captions generated from ordered frames sampled across each clip.
 
 Supported training recipes are **Krea 2**, **Anima**, and **MiniMax H3**, with
 separate caption guidance for Character, Style, and Concept LoRAs.
@@ -40,6 +40,14 @@ separate caption guidance for Character, Style, and Concept LoRAs.
   image profiles and are rejected in video mode rather than silently producing
   unsuitable sidecars.
 - Originals are never modified.
+- Optional **Mirror images** (Source Media node, images only) adds a horizontally flipped copy of every
+  image, named `*_flip`, before cleanup, cropping and captioning. Each flip is captioned for what it
+  actually shows, so left and right stay correct in the words, and the doubled set stops a LoRA from
+  favoring one facing direction in any trainer. Cleanup and captioning run on both copies, so expect
+  roughly twice the time. Turning it off later quarantines the flipped copies (they are removed from the dataset folder).
+- Captioning can be disabled for media-only preparation. In that mode the suite skips
+  caption APIs and Whisper transcription, creates no TXT sidecars, removes known stale
+  sidecars from the dataset folder, and validates only the prepared images or videos.
 - Optional Flux 2 Klein 9B cleanup removes watermarks, logos, signatures, URLs,
   timestamps, overlay text, and similar artifacts before captioning.
 - Cleanup verification always checks excessive visual changes. Residual watermark
@@ -88,6 +96,7 @@ The App promotes these controls while keeping dataset logic in the Python backen
 
 - source and destination directories
 - image or video media mode
+- captioning on or off
 - Krea 2, Anima, or MiniMax H3 recipe, LoRA type, trigger, and additional instructions
 - caption provider, API URL/key, API model discovery, and model selection
 - installed Klein diffusion model, text encoder, and VAE
@@ -109,8 +118,8 @@ discover source images
   -> image-fidelity verification (optional residual-artifact scan)
   -> subject and face analysis
   -> identity-preserving crop
-  -> model/type-specific positive caption
-  -> exact PNG/TXT validation
+  -> optional model/type-specific positive caption
+  -> exact PNG and optional TXT validation
   -> duplicate, quality, distribution, and readiness report
 ```
 
@@ -126,8 +135,8 @@ discover source videos
   -> H.264 MP4 encoding (optional AAC audio)
   -> ordered frame sampling across the prepared clip
   -> cached, confidence-filtered Whisper dialogue from a contextual clip window
-  -> one temporal positive caption through the configured vision API
-  -> exact MP4/TXT validation
+  -> optional temporal positive caption through the configured vision API
+  -> exact MP4 and optional TXT validation
   -> duplicate, resolution, duration, caption, and readiness report
 ```
 
@@ -151,7 +160,7 @@ they are not treated as proof that an image is bad.
 The destination directory contains:
 
 ```text
-dataset/                  final PNG/TXT or MP4/TXT pairs
+dataset/                  final PNG or MP4 media, with TXT sidecars when captioning is enabled
 manifest/dataset.db       resumable SQLite state
 reports/dataset_report.json
 review/                   deterministic evidence and excluded/review items

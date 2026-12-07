@@ -10,7 +10,7 @@ from .video import VIDEO_EXTENSIONS, probe_video
 
 
 class DatasetValidator:
-    def validate_record(self, record, profile):
+    def validate_record(self, record, profile, captioning_enabled=True):
         errors = []
         warnings = []
         image_path = Path(record["output_image_path"])
@@ -76,7 +76,10 @@ class DatasetValidator:
                 aspect_ratio = None
 
         caption = ""
-        if not caption_path.is_file():
+        if not captioning_enabled:
+            if caption_path.is_file():
+                errors.append("caption_present_when_disabled")
+        elif not caption_path.is_file():
             errors.append("caption_missing")
         else:
             caption = caption_path.read_text(encoding="utf-8-sig").strip()
@@ -93,7 +96,12 @@ class DatasetValidator:
 
         trigger = profile.get("trigger", "").strip()
         trigger_required = profile.get("settings", {}).get("trigger_required", False)
-        if trigger_required and trigger and trigger.casefold() not in caption.casefold():
+        if (
+            captioning_enabled
+            and trigger_required
+            and trigger
+            and trigger.casefold() not in caption.casefold()
+        ):
             errors.append("trigger_missing")
         return {
             "valid": not errors,
@@ -104,9 +112,12 @@ class DatasetValidator:
             "aspect_ratio": aspect_ratio,
             "media_type": "video" if is_video else "image",
             "video": video_metadata,
+            "captioning_enabled": bool(captioning_enabled),
         }
 
-    def validate_dataset(self, dataset_directory, records, profile):
+    def validate_dataset(
+        self, dataset_directory, records, profile, captioning_enabled=True
+    ):
         dataset_path = Path(dataset_directory)
         active_records = [record for record in records if record.get("active", 1)]
         eligible_records = [
@@ -119,7 +130,9 @@ class DatasetValidator:
         known_captions = set()
 
         for record in eligible_records:
-            result = self.validate_record(record, profile)
+            result = self.validate_record(
+                record, profile, captioning_enabled=captioning_enabled
+            )
             result["item_id"] = record["item_id"]
             result["source_relative_path"] = record["source_relative_path"]
             item_results.append(result)
@@ -127,7 +140,8 @@ class DatasetValidator:
                 captions.append(result["caption"])
             hashes[record["source_hash"]].append(record["source_relative_path"])
             known_images.add(Path(record["output_image_path"]).resolve(strict=False))
-            known_captions.add(Path(record["caption_path"]).resolve(strict=False))
+            if captioning_enabled:
+                known_captions.add(Path(record["caption_path"]).resolve(strict=False))
 
         actual_images = {
             path.resolve(strict=False) for path in dataset_path.iterdir()
@@ -150,6 +164,7 @@ class DatasetValidator:
             "removed",
             "verified_clean",
             "cleaned_universal",
+            "skipped_by_user",
             "skipped_video",
         }
         watermark_audit_complete = all(
@@ -223,6 +238,7 @@ class DatasetValidator:
         errors = sum(len(result["errors"]) for result in item_results)
 
         return {
+            "captioning_enabled": bool(captioning_enabled),
             "valid": errors == 0 and not (actual_images - known_images) and not (actual_captions - known_captions),
             "active_items": len(active_records),
             "items": len(item_results),

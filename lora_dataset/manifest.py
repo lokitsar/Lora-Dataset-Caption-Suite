@@ -381,7 +381,7 @@ class DatasetManifest:
                     self._set_metadata(connection, "force_rebuild_revision", revision, now)
         return force_rebuild_reset
 
-    def reset_missing_outputs(self):
+    def reset_missing_outputs(self, require_captions=True):
         now = utc_now()
         reset_ids = []
         with self._connect() as connection:
@@ -390,7 +390,11 @@ class DatasetManifest:
                 WHERE active = 1 AND status = 'complete'
             """).fetchall()
             for row in rows:
-                if not Path(row["output_image_path"]).is_file() or not Path(row["caption_path"]).is_file():
+                media_missing = not Path(row["output_image_path"]).is_file()
+                caption_missing = (
+                    bool(require_captions) and not Path(row["caption_path"]).is_file()
+                )
+                if media_missing or caption_missing:
                     reset_ids.append(row["item_id"])
             connection.executemany("""
                 UPDATE dataset_items SET status = 'pending', validation_status = 'not_started',
@@ -398,6 +402,14 @@ class DatasetManifest:
                 WHERE item_id = ?
             """, [(now, item_id) for item_id in reset_ids])
         return len(reset_ids)
+
+    def mark_captioning_disabled(self):
+        now = utc_now()
+        with self._connect() as connection:
+            connection.execute("""
+                UPDATE dataset_items SET caption_status = 'disabled', updated_at = ?
+                WHERE active = 1 AND status = 'complete'
+            """, (now,))
 
     def claim_next(self):
         now = utc_now()
