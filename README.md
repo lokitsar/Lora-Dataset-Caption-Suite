@@ -1,3 +1,6 @@
+> [!IMPORTANT]
+> **This project is no longer being developed.** The code stays available as is, with no further updates, fixes or support.
+
 # LoRA Dataset Caption Suite
 
 An automated, resumable image and video LoRA dataset builder for ComfyUI. Image mode
